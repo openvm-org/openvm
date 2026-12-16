@@ -13,7 +13,7 @@ use openvm_stark_backend::p3_field::PrimeField32;
 use openvm_transpiler::{util::unimp, TranspilerExtension, TranspilerOutput};
 use rrs::InstructionTranspiler;
 use rrs_lib::{
-    instruction_formats::{IType, RType},
+    instruction_formats::{IType, RType, OPCODE_JALR, OPCODE_OP_IMM},
     process_instruction,
 };
 
@@ -37,9 +37,13 @@ impl<F: PrimeField32> TranspilerExtension<F> for Rv32ITranspilerExtension {
             return None;
         }
         let instruction_u32 = instruction_stream[0];
+        if is_misdecoded_by_rrs(instruction_u32) {
+            return None;
+        }
 
         let opcode = (instruction_u32 & 0x7f) as u8;
-        let funct3 = ((instruction_u32 >> 12) & 0b111) as u8; // All our instructions are R-, I- or B-type
+        let funct3 = ((instruction_u32 >> 12) & 0b111) as u8; // All our instructions are R-, I- or
+                                                              // B-type
 
         let instruction = match (opcode, funct3) {
             (CSR_OPCODE, _) => {
@@ -130,7 +134,8 @@ impl<F: PrimeField32> TranspilerExtension<F> for Rv32IoTranspilerExtension {
         let instruction_u32 = instruction_stream[0];
 
         let opcode = (instruction_u32 & 0x7f) as u8;
-        let funct3 = ((instruction_u32 >> 12) & 0b111) as u8; // All our instructions are R-, I- or B-type
+        let funct3 = ((instruction_u32 >> 12) & 0b111) as u8; // All our instructions are R-, I- or
+                                                              // B-type
 
         if opcode != SYSTEM_OPCODE {
             return None;
@@ -182,6 +187,18 @@ impl<F: PrimeField32> TranspilerExtension<F> for Rv32IoTranspilerExtension {
     }
 }
 
+/// Whether `rrs_lib::process_instruction` would decode `instruction` as a different, valid
+/// instruction. It decodes SLLI without checking funct7 and JALR without checking funct3, so
+/// reserved and extension encodings in those slots (for example Zbb `clz`, which is SLLI with a
+/// nonzero funct7) would otherwise transpile into a shift or jump with different semantics.
+fn is_misdecoded_by_rrs(instruction: u32) -> bool {
+    let opcode = instruction & 0x7f;
+    let funct3 = (instruction >> 12) & 0b111;
+    let funct7 = instruction >> 25;
+    (opcode == OPCODE_OP_IMM && funct3 == 0b001 && funct7 != 0)
+        || (opcode == OPCODE_JALR && funct3 != 0)
+}
+
 #[cfg(test)]
 mod tests {
     use openvm_stark_backend::p3_field::PrimeCharacteristicRing;
@@ -199,5 +216,19 @@ mod tests {
             assert_eq!(instruction.opcode, SystemOpcode::TERMINATE.global_opcode());
             assert_eq!(instruction.c, BabyBear::TWO);
         }
+    }
+
+    #[test]
+    fn rejects_reserved_slli_and_jalr_encodings() {
+        let process = |word: u32| -> Option<TranspilerOutput<BabyBear>> {
+            Rv32ITranspilerExtension.process_custom(&[word])
+        };
+        // slli a0, a0, 3 and jalr ra, 0(t0)
+        assert!(process(0x0035_1513).is_some());
+        assert!(process(0x0002_80e7).is_some());
+        // Zbb clz a0, a0 occupies SLLI's slot with funct7 = 0b0110000
+        assert!(process(0x6005_1513).is_none());
+        // JALR with funct3 = 1 is reserved
+        assert!(process(0x0000_9067).is_none());
     }
 }
