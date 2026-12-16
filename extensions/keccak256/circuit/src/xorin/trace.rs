@@ -146,7 +146,7 @@ where
         ));
 
         debug_assert!(record.inner.buffer as usize + len <= (1 << self.pointer_max_bits));
-        debug_assert!(record.inner.input as usize + len < (1 << self.pointer_max_bits));
+        debug_assert!(record.inner.input as usize + len <= (1 << self.pointer_max_bits));
         debug_assert!(record.inner.len < (1 << self.pointer_max_bits));
 
         // read buffer

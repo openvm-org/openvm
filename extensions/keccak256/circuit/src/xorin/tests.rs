@@ -419,3 +419,50 @@ fn test_xorin_cuda_tracegen_single() {
         .simple_test()
         .unwrap();
 }
+
+/// An input slice that ends exactly at `2^pointer_max_bits` is valid: its last byte is at
+/// `2^pointer_max_bits - 1`.
+#[test]
+fn xorin_input_ending_at_pointer_limit() {
+    const LEN: usize = 136;
+    let mut rng = create_seeded_rng();
+    let mut tester = VmChipTestBuilder::default();
+    let (mut harness, bitwise) = create_test_harness(&mut tester);
+    let pmb = tester.address_bits();
+
+    let rd = 0;
+    let rs1 = 4;
+    let rs2 = 8;
+    let buffer_ptr = 1 << 20;
+    let input_ptr = (1usize << pmb) - LEN;
+
+    let buffer = get_random_message(&mut rng, LEN);
+    let input = get_random_message(&mut rng, LEN);
+    for i in 0..LEN / 4 {
+        let b: [F; 4] = std::array::from_fn(|j| F::from_u8(buffer[4 * i + j]));
+        let x: [F; 4] = std::array::from_fn(|j| F::from_u8(input[4 * i + j]));
+        tester.write(2, buffer_ptr + 4 * i, b);
+        tester.write(2, input_ptr + 4 * i, x);
+    }
+    tester.write(1, rd, (buffer_ptr as u32).to_le_bytes().map(F::from_u8));
+    tester.write(1, rs1, (input_ptr as u32).to_le_bytes().map(F::from_u8));
+    tester.write(1, rs2, (LEN as u32).to_le_bytes().map(F::from_u8));
+    tester.execute(
+        &mut harness.executor,
+        &mut harness.arena,
+        &Instruction::from_usize(XorinOpcode::XORIN.global_opcode(), [rd, rs1, rs2, 1, 2]),
+    );
+    for i in 0..LEN / 4 {
+        let out: [F; 4] = tester.read(2, buffer_ptr + 4 * i);
+        for j in 0..4 {
+            assert_eq!(out[j], F::from_u8(buffer[4 * i + j] ^ input[4 * i + j]));
+        }
+    }
+
+    let tester = tester
+        .build()
+        .load(harness)
+        .load_periphery(bitwise)
+        .finalize();
+    tester.simple_test().expect("Verification failed");
+}
