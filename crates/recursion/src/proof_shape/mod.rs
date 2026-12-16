@@ -182,13 +182,14 @@ impl ProofShapeModule {
                     ts.observe(F::from_usize(trace_vdata.log_height));
                 }
                 debug_assert_eq!(avk.num_cached_mains(), trace_vdata.cached_commitments.len());
-                if !pvs.is_empty() {
-                    pvs_tidx.push(ts.len());
-                }
                 for commit in &trace_vdata.cached_commitments {
                     ts.observe_commit(*commit);
                 }
                 debug_assert_eq!(avk.params.num_public_values, pvs.len());
+                // Public values are observed right after the cached commitments.
+                if !pvs.is_empty() {
+                    pvs_tidx.push(ts.len());
+                }
             }
             for pv in pvs {
                 ts.observe(*pv);
