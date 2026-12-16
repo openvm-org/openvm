@@ -34,7 +34,7 @@ use {
     },
 };
 
-use super::{run_jal_lui, Rv32JalLuiChip, Rv32JalLuiCoreAir, Rv32JalLuiExecutor};
+use super::{get_signed_imm, run_jal_lui, Rv32JalLuiChip, Rv32JalLuiCoreAir, Rv32JalLuiExecutor};
 use crate::{
     adapters::{
         Rv32CondRdWriteAdapterAir, Rv32CondRdWriteAdapterCols, Rv32CondRdWriteAdapterExecutor,
@@ -376,6 +376,12 @@ fn execute_roundtrip_sanity_test() {
         Some((1 << RV_IS_TYPE_IMM_BITS) - 1),
         None,
     );
+}
+
+#[test]
+fn jal_accepts_minimum_offset() {
+    let offset = -(1 << IMM_BITS);
+    assert_eq!(get_signed_imm(true, F::from_i32(offset)), offset);
 }
 
 #[test]

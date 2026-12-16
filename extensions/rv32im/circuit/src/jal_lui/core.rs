@@ -248,7 +248,7 @@ pub(super) fn get_signed_imm<F: PrimeField32>(is_jal: bool, imm: F) -> i32 {
             imm_f as i32
         } else {
             let neg_imm_f = F::ORDER_U32 - imm_f;
-            debug_assert!(neg_imm_f < (1 << (RV_J_TYPE_IMM_BITS - 1)));
+            debug_assert!(neg_imm_f <= (1 << (RV_J_TYPE_IMM_BITS - 1)));
             -(neg_imm_f as i32)
         }
     } else {
