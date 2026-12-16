@@ -4,6 +4,7 @@ use std::{
     rc::Rc,
 };
 
+use num_bigint::BigUint;
 use openvm_algebra_circuit::fields::{get_field_type, FieldType};
 use openvm_circuit::{
     arch::*,
@@ -70,12 +71,28 @@ impl<const BLOCKS: usize, const BLOCK_SIZE: usize> EcAddNeExecutor<BLOCKS, BLOCK
             Rv32VecHeapAdapterExecutor<2, BLOCKS, BLOCKS, BLOCK_SIZE, BLOCK_SIZE>,
         >,
     ) -> Self {
-        let cached_field_type = get_field_type(&inner.expr.prime);
+        let cached_field_type = fast_path_field_type(&inner.expr.prime);
         Self {
             inner,
             cached_field_type,
         }
     }
+}
+
+/// The field type whose native arithmetic can add points over `modulus`, if any. Only the
+/// coordinate fields of the built-in curves have such a fast path. Every other modulus takes the
+/// generic path, including a built-in scalar field that is another curve's coordinate field (as
+/// for Grumpkin over the BN254 scalar field).
+pub(crate) fn fast_path_field_type(modulus: &BigUint) -> Option<FieldType> {
+    get_field_type(modulus).filter(|field_type| {
+        matches!(
+            field_type,
+            FieldType::K256Coordinate
+                | FieldType::P256Coordinate
+                | FieldType::BN254Coordinate
+                | FieldType::BLS12_381Coordinate
+        )
+    })
 }
 
 impl<const BLOCKS: usize, const BLOCK_SIZE: usize> Deref for EcAddNeExecutor<BLOCKS, BLOCK_SIZE> {

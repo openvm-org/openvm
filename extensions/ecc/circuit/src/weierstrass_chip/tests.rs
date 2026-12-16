@@ -416,6 +416,52 @@ mod ec_addne_tests {
         );
     }
 
+    /// A curve whose coordinate field is a built-in scalar field, like Grumpkin over the BN254
+    /// scalar field, has no native add fast path and must use the generic interpreter path.
+    #[cfg(not(feature = "tco"))]
+    #[test]
+    fn test_ec_addne_interpreter_over_scalar_field_modulus() {
+        use openvm_circuit::arch::{execution_mode::ExecutionCtx, InterpreterExecutor};
+
+        let bn254_scalar = BigUint::from_str_radix(
+            "30644e72e131a029b85045b68181585d2833e84879b9709143e1f593f0000001",
+            16,
+        )
+        .unwrap();
+        let tester: VmChipTestBuilder<F> = VmChipTestBuilder::default();
+        let config = ExprBuilderConfig {
+            modulus: bn254_scalar,
+            num_limbs: NUM_LIMBS_32,
+            limb_bits: LIMB_BITS,
+        };
+        let offset = Rv32WeierstrassOpcode::CLASS_OFFSET;
+        let (harness, _) =
+            create_harness::<{ ECC_BLOCKS_32 }, { DEFAULT_BLOCK_SIZE }>(&tester, config, offset);
+
+        let executor = &harness.executor;
+        let mut data = vec![0u8; InterpreterExecutor::<F>::pre_compute_size(executor)];
+        for local_opcode in [
+            Rv32WeierstrassOpcode::EC_ADD_NE,
+            Rv32WeierstrassOpcode::SETUP_EC_ADD_NE,
+        ] {
+            let instruction = Instruction::<F>::from_isize(
+                VmOpcode::from_usize(offset + local_opcode as usize),
+                0,
+                4,
+                8,
+                RV32_REGISTER_AS as isize,
+                RV32_MEMORY_AS as isize,
+            );
+            assert!(InterpreterExecutor::<F>::pre_compute::<ExecutionCtx>(
+                executor,
+                0,
+                &instruction,
+                &mut data,
+            )
+            .is_ok());
+        }
+    }
+
     #[cfg(feature = "cuda")]
     fn run_cuda_ec_addne<const BLOCKS: usize, const BLOCK_SIZE: usize, const NUM_LIMBS: usize>(
         offset: usize,

@@ -4,7 +4,7 @@ use std::{
 };
 
 use num_bigint::BigUint;
-use openvm_algebra_circuit::fields::{get_field_type, FieldType};
+use openvm_algebra_circuit::fields::FieldType;
 use openvm_circuit::{
     arch::*,
     system::memory::{online::GuestMemory, POINTER_MAX_BITS},
@@ -19,7 +19,7 @@ use openvm_instructions::{
 use openvm_mod_circuit_builder::{run_field_expression_precomputed, FieldExpr};
 use openvm_stark_backend::p3_field::PrimeField32;
 
-use super::EcAddNeExecutor;
+use super::{fast_path_field_type, EcAddNeExecutor};
 use crate::weierstrass_chip::curves::ec_add_ne;
 
 #[derive(AlignedBytesBorrow, Clone)]
@@ -94,10 +94,7 @@ impl<'a, const BLOCKS: usize, const BLOCK_SIZE: usize> EcAddNeExecutor<BLOCKS, B
 
 macro_rules! dispatch {
     ($execute_impl:ident, $pre_compute:ident, $is_setup:ident) => {
-        if let Some(field_type) = {
-            let modulus = &$pre_compute.expr.builder.prime;
-            get_field_type(modulus)
-        } {
+        if let Some(field_type) = fast_path_field_type(&$pre_compute.expr.builder.prime) {
             match ($is_setup, field_type) {
                 (true, FieldType::K256Coordinate) => Ok($execute_impl::<
                     _,
@@ -163,7 +160,7 @@ macro_rules! dispatch {
                     { FieldType::BLS12_381Coordinate as u8 },
                     false,
                 >),
-                _ => panic!("Unsupported field type"),
+                _ => unreachable!("fast_path_field_type only returns coordinate fields"),
             }
         } else if $is_setup {
             Ok($execute_impl::<_, _, BLOCKS, BLOCK_SIZE, { u8::MAX }, true>)
