@@ -798,12 +798,10 @@ pub fn moduli_declare(input: TokenStream) -> TokenStream {
             impl openvm_algebra_guest::Reduce for #struct_name {
                 fn reduce_le_bytes(bytes: &[u8]) -> Self {
                     let mut res = <Self as openvm_algebra_guest::IntMod>::ZERO;
-                    // base should be 2 ^ #limbs which exceeds what Self can represent
+                    // Each chunk has #limbs bytes, so the radix is 2^(8 * #limbs).
                     let mut base = <Self as openvm_algebra_guest::IntMod>::from_le_bytes_unchecked(&[255u8; #limbs]);
                     base += <Self as openvm_algebra_guest::IntMod>::ONE;
-                    // Horner's rule over little-endian chunks, most significant first. Only the
-                    // most significant chunk can be short, and zero-padding its high bytes keeps
-                    // its value, so any input length is reduced exactly.
+                    // Only the most significant chunk can be short. Pad it on the high end.
                     for chunk in bytes.chunks(#limbs).rev() {
                         let mut padded = [0u8; #limbs];
                         padded[..chunk.len()].copy_from_slice(chunk);
