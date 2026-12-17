@@ -67,6 +67,19 @@ fn test_g2_checked_bytes() {
     check::<bls12_381::Fp, bls12_381::G2Affine>(bls12_381::G2Affine::IDENTITY);
 }
 
+#[test]
+fn reduce_bls12_381_coordinate_to_scalar() {
+    use openvm_algebra_guest::{IntMod, Reduce};
+    use openvm_pairing::bls12_381::{Fp, Scalar};
+
+    let coordinate = -Fp::ONE;
+    let reduced = Scalar::reduce_le_bytes(coordinate.as_le_bytes());
+    assert_eq!(
+        reduced.as_biguint(),
+        coordinate.as_biguint() % Scalar::modulus_biguint()
+    );
+}
+
 #[cfg(feature = "bn254")]
 mod bn254 {
     use std::iter;
