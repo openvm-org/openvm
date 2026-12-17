@@ -2,8 +2,11 @@ use std::sync::Arc;
 
 use openvm_circuit::{
     arch::{
-        testing::{TestBuilder, TestChipHarness, VmChipTestBuilder, BITWISE_OP_LOOKUP_BUS},
-        Arena, ExecutionBridge, PreflightExecutor,
+        testing::{
+            memory::gen_pointer, TestBuilder, TestChipHarness, VmChipTestBuilder,
+            BITWISE_OP_LOOKUP_BUS,
+        },
+        ExecutionBridge,
     },
     system::memory::{offline_checker::MemoryBridge, SharedMemoryHelper},
     utils::get_random_message,
@@ -16,9 +19,14 @@ use openvm_instructions::{instruction::Instruction, riscv::RV32_CELL_BITS, Local
 use openvm_keccak256_transpiler::XorinOpcode;
 use openvm_stark_backend::p3_field::PrimeCharacteristicRing;
 use openvm_stark_sdk::{p3_baby_bear::BabyBear, utils::create_seeded_rng};
-use rand::{rngs::StdRng, Rng};
+use rand::rngs::StdRng;
+#[cfg(feature = "cuda")]
+use rand::Rng;
 
-use crate::xorin::{air::XorinVmAir, XorinVmChip, XorinVmExecutor, XorinVmFiller};
+use crate::{
+    constants::KECCAK_RATE_BYTES,
+    xorin::{air::XorinVmAir, XorinVmChip, XorinVmExecutor, XorinVmFiller},
+};
 
 type F = BabyBear;
 type Harness = TestChipHarness<F, XorinVmExecutor, XorinVmAir, XorinVmChip<F>>;
@@ -74,107 +82,70 @@ fn create_test_harness(
     (harness, (bitwise_chip.air, bitwise_chip))
 }
 
-fn set_and_execute<RA: Arena, E: PreflightExecutor<F, RA>>(
-    tester: &mut impl TestBuilder<F>,
-    executor: &mut E,
-    arena: &mut RA,
+fn set_and_execute(
+    tester: &mut VmChipTestBuilder<F>,
+    harness: &mut Harness,
     rng: &mut StdRng,
-    opcode: XorinOpcode,
-    buffer_length: Option<usize>,
+    input_ptr: usize,
+    len: usize,
 ) {
-    const MAX_LEN: usize = 136;
+    let buffer_ptr = gen_pointer(rng, len);
+    let buffer = get_random_message(rng, len);
+    let input = get_random_message(rng, len);
+    for i in (0..len).step_by(4) {
+        let buffer_word: [F; 4] = std::array::from_fn(|j| F::from_u8(buffer[i + j]));
+        let input_word: [F; 4] = std::array::from_fn(|j| F::from_u8(input[i + j]));
+        tester.write(2, buffer_ptr + i, buffer_word);
+        tester.write(2, input_ptr + i, input_word);
+    }
 
-    let buffer_length = match buffer_length {
-        Some(length) => length,
-        None => MAX_LEN,
-    };
-
-    assert!(buffer_length.is_multiple_of(4));
-
-    let rand_buffer = get_random_message(rng, MAX_LEN);
-    let mut rand_buffer_arr = [0u8; MAX_LEN];
-    rand_buffer_arr.copy_from_slice(&rand_buffer);
-
-    let rand_input = get_random_message(rng, MAX_LEN);
-    let mut rand_input_arr = [0u8; MAX_LEN];
-    rand_input_arr.copy_from_slice(&rand_input);
-
-    use openvm_circuit::arch::testing::memory::gen_pointer;
     let rd = gen_pointer(rng, 4);
     let rs1 = gen_pointer(rng, 4);
     let rs2 = gen_pointer(rng, 4);
-
-    let buffer_ptr = gen_pointer(rng, buffer_length);
-    let input_ptr = gen_pointer(rng, buffer_length);
-
-    let rand_buffer_arr_f = rand_buffer_arr.map(F::from_u8);
-    let rand_input_arr_f = rand_input_arr.map(F::from_u8);
-
-    for i in 0..(buffer_length / 4) {
-        let buffer_chunk: [F; 4] = rand_buffer_arr_f[4 * i..4 * i + 4]
-            .try_into()
-            .expect("slice has length 4");
-        tester.write(2, buffer_ptr + 4 * i, buffer_chunk);
-
-        let input_chunk: [F; 4] = rand_input_arr_f[4 * i..4 * i + 4]
-            .try_into()
-            .expect("slice has length 4");
-        tester.write(2, input_ptr + 4 * i, input_chunk);
-    }
-
     tester.write(1, rd, (buffer_ptr as u32).to_le_bytes().map(F::from_u8));
     tester.write(1, rs1, (input_ptr as u32).to_le_bytes().map(F::from_u8));
-    tester.write(1, rs2, (buffer_length as u32).to_le_bytes().map(F::from_u8));
+    tester.write(1, rs2, (len as u32).to_le_bytes().map(F::from_u8));
     tester.execute(
-        executor,
-        arena,
-        &Instruction::from_usize(opcode.global_opcode(), [rd, rs1, rs2, 1, 2]),
+        &mut harness.executor,
+        &mut harness.arena,
+        &Instruction::from_usize(XorinOpcode::XORIN.global_opcode(), [rd, rs1, rs2, 1, 2]),
     );
 
-    let mut expected_output = [0u8; MAX_LEN];
-    for i in 0..buffer_length {
-        expected_output[i] = rand_buffer_arr[i] ^ rand_input_arr[i];
-    }
-
-    let mut output_buffer = [F::from_u8(0); MAX_LEN];
-
-    for i in 0..(buffer_length / 4) {
-        let output_chunk: [F; 4] = tester.read(2, buffer_ptr + 4 * i);
-        output_buffer[4 * i..4 * i + 4].copy_from_slice(&output_chunk);
-    }
-
-    for i in 0..buffer_length {
-        assert_eq!(F::from_u8(expected_output[i]), output_buffer[i]);
+    for i in (0..len).step_by(4) {
+        let output: [F; 4] = tester.read(2, buffer_ptr + i);
+        let expected: [F; 4] = std::array::from_fn(|j| F::from_u8(buffer[i + j] ^ input[i + j]));
+        assert_eq!(output, expected);
     }
 }
 
 #[test]
 fn xorin_chip_positive_tests() {
-    let num_ops: usize = 100;
+    let mut rng = create_seeded_rng();
+    let mut tester = VmChipTestBuilder::default();
+    let (mut harness, bitwise) = create_test_harness(&mut tester);
 
-    for _ in 0..num_ops {
-        let mut rng = create_seeded_rng();
-        let mut tester = VmChipTestBuilder::default();
-        let (mut harness, bitwise) = create_test_harness(&mut tester);
-
-        let buffer_length = Some(rng.random_range(1..=34) * 4);
-
-        set_and_execute(
-            &mut tester,
-            &mut harness.executor,
-            &mut harness.arena,
-            &mut rng,
-            XorinOpcode::XORIN,
-            buffer_length,
-        );
-
-        let tester = tester
-            .build()
-            .load(harness)
-            .load_periphery(bitwise)
-            .finalize();
-        tester.simple_test().expect("Verification failed");
+    for len in (4..=KECCAK_RATE_BYTES).step_by(4) {
+        let input_ptr = gen_pointer(&mut rng, len);
+        set_and_execute(&mut tester, &mut harness, &mut rng, input_ptr, len);
     }
+
+    // The last input byte may be the last addressable byte.
+    let input_ptr = (1 << tester.address_bits()) - KECCAK_RATE_BYTES;
+    set_and_execute(
+        &mut tester,
+        &mut harness,
+        &mut rng,
+        input_ptr,
+        KECCAK_RATE_BYTES,
+    );
+
+    tester
+        .build()
+        .load(harness)
+        .load_periphery(bitwise)
+        .finalize()
+        .simple_test()
+        .expect("Verification failed");
 }
 
 // todo: complete the negative test (currently wip)
@@ -190,16 +161,9 @@ fn run_xorin_chip_negative_tests(
     let mut tester = VmChipTestBuilder::default();
     let (mut harness, bitwise) = create_test_harness(&mut tester);
 
-    let buffer_length = Some(rng.random_range(1..=34) * 4_usize);
-
-    set_and_execute(
-        &mut tester,
-        &mut harness.executor,
-        &mut harness.arena,
-        &mut rng,
-        XorinOpcode::XORIN,
-        buffer_length,
-    );
+    let len = rng.random_range(1..=34) * 4;
+    let input_ptr = gen_pointer(&mut rng, len);
+    set_and_execute(&mut tester, &mut harness, &mut rng, input_ptr, len);
 
     use openvm_stark_backend::p3_matrix::dense::DenseMatrix;
     let modify_trace = |trace: &mut DenseMatrix<F>| {
@@ -294,8 +258,6 @@ fn cuda_set_and_execute(
     rng: &mut StdRng,
     len: Option<usize>,
 ) {
-    use openvm_circuit::arch::testing::memory::gen_pointer;
-
     let len = len.unwrap_or_else(|| rng.random_range(4..=136));
     let len = (len / 4) * 4;
     if len == 0 {
@@ -418,51 +380,4 @@ fn test_xorin_cuda_tracegen_single() {
         .finalize()
         .simple_test()
         .unwrap();
-}
-
-/// An input slice that ends exactly at `2^pointer_max_bits` is valid: its last byte is at
-/// `2^pointer_max_bits - 1`.
-#[test]
-fn xorin_input_ending_at_pointer_limit() {
-    const LEN: usize = 136;
-    let mut rng = create_seeded_rng();
-    let mut tester = VmChipTestBuilder::default();
-    let (mut harness, bitwise) = create_test_harness(&mut tester);
-    let pmb = tester.address_bits();
-
-    let rd = 0;
-    let rs1 = 4;
-    let rs2 = 8;
-    let buffer_ptr = 1 << 20;
-    let input_ptr = (1usize << pmb) - LEN;
-
-    let buffer = get_random_message(&mut rng, LEN);
-    let input = get_random_message(&mut rng, LEN);
-    for i in 0..LEN / 4 {
-        let b: [F; 4] = std::array::from_fn(|j| F::from_u8(buffer[4 * i + j]));
-        let x: [F; 4] = std::array::from_fn(|j| F::from_u8(input[4 * i + j]));
-        tester.write(2, buffer_ptr + 4 * i, b);
-        tester.write(2, input_ptr + 4 * i, x);
-    }
-    tester.write(1, rd, (buffer_ptr as u32).to_le_bytes().map(F::from_u8));
-    tester.write(1, rs1, (input_ptr as u32).to_le_bytes().map(F::from_u8));
-    tester.write(1, rs2, (LEN as u32).to_le_bytes().map(F::from_u8));
-    tester.execute(
-        &mut harness.executor,
-        &mut harness.arena,
-        &Instruction::from_usize(XorinOpcode::XORIN.global_opcode(), [rd, rs1, rs2, 1, 2]),
-    );
-    for i in 0..LEN / 4 {
-        let out: [F; 4] = tester.read(2, buffer_ptr + 4 * i);
-        for j in 0..4 {
-            assert_eq!(out[j], F::from_u8(buffer[4 * i + j] ^ input[4 * i + j]));
-        }
-    }
-
-    let tester = tester
-        .build()
-        .load(harness)
-        .load_periphery(bitwise)
-        .finalize();
-    tester.simple_test().expect("Verification failed");
 }
