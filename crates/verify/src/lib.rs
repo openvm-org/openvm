@@ -88,20 +88,20 @@ pub fn verify_vm_stark_proof_pvs(
         ..
     } = proof.inner.public_values[VM_PVS_AIR_ID].as_slice().borrow();
 
-    let hasher = vm_poseidon2_hasher();
-
-    // Verify the merkle root proof against final_root.
-    proof
-        .user_pvs_proof
-        .verify(&hasher, vk.baseline.memory_dimensions, final_root)?;
-
-    // Check that user_pvs_proof has the correct number of public values.
+    // Check that user_pvs_proof has the correct number of public values before Merkle verification.
     if proof.user_pvs_proof.public_values.len() != vk.baseline.num_user_pvs {
         return Err(VerifyStarkError::UserPvsLengthMismatch {
             expected: vk.baseline.num_user_pvs,
             actual: proof.user_pvs_proof.public_values.len(),
         });
     }
+
+    let hasher = vm_poseidon2_hasher();
+
+    // Verify the merkle root proof against final_root.
+    proof
+        .user_pvs_proof
+        .verify(&hasher, vk.baseline.memory_dimensions, final_root)?;
 
     // Check the executable's program commitment and initial state directly.
     if program_commit != vk.baseline.program_commit {

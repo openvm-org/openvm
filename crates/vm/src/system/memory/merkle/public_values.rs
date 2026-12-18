@@ -102,6 +102,9 @@ impl<const CHUNK: usize, F: Field> UserPublicValuesProof<CHUNK, F> {
             return Err(UserPublicValuesProofError::UnexpectedLength(pvs.len()));
         }
         let pv_height = log2_strict_usize(pvs.len() / CHUNK);
+        if pv_height > memory_dimensions.address_height {
+            return Err(UserPublicValuesProofError::UnexpectedLength(pvs.len()));
+        }
         let proof_len = memory_dimensions.overall_height() - pv_height;
         let idx_prefix = pv_start_idx >> pv_height;
         // 1.
@@ -302,5 +305,42 @@ mod tests {
         unsafe {
             memory.write::<u8, 4>(PUBLIC_VALUES_AS, num_public_values as u32 + 4, [0, 0, 0, 1]);
         }
+    }
+
+    #[test]
+    fn test_public_values_verify_rejects_pv_height_above_address_height() {
+        let mut vm_config = SystemConfig::default();
+        vm_config.memory_config.addr_space_height = 4;
+        vm_config.memory_config.pointer_max_bits = 5;
+        let memory_dimensions = vm_config.memory_config.memory_dimensions();
+        let hasher = vm_poseidon2_hasher();
+
+        // address_height = 5 - 3 = 2 (max 32 cells in PUBLIC_VALUES_AS).
+        // 64 cells has pv_height = 3 = address_height + 1 (crosses into AS prefix bits).
+        let cross_as_len = CHUNK << (memory_dimensions.address_height + 1);
+        let cross_as_proof = UserPublicValuesProof::<{ CHUNK }, F> {
+            proof: vec![
+                [F::ZERO; CHUNK];
+                memory_dimensions.overall_height() - (memory_dimensions.address_height + 1)
+            ],
+            public_values: F::zero_vec(cross_as_len),
+            public_values_commit: [F::ZERO; CHUNK],
+        };
+        assert!(matches!(
+            cross_as_proof.verify(&hasher, memory_dimensions, [F::ZERO; CHUNK]),
+            Err(super::UserPublicValuesProofError::UnexpectedLength(len)) if len == cross_as_len
+        ));
+
+        // pv_height = overall_height + 1 previously panicked with subtraction underflow.
+        let oversized_len = CHUNK << (memory_dimensions.overall_height() + 1);
+        let oversized_proof = UserPublicValuesProof::<{ CHUNK }, F> {
+            proof: vec![],
+            public_values: F::zero_vec(oversized_len),
+            public_values_commit: [F::ZERO; CHUNK],
+        };
+        assert!(matches!(
+            oversized_proof.verify(&hasher, memory_dimensions, [F::ZERO; CHUNK]),
+            Err(super::UserPublicValuesProofError::UnexpectedLength(len)) if len == oversized_len
+        ));
     }
 }
