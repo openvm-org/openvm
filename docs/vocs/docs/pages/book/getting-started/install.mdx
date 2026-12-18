@@ -10,7 +10,9 @@ Skip [below](#installation-with-nvidia-gpu-support) for instructions on installi
 
 ### Installation Prerequisites
 
-Prior to installing `cargo-openvm`, make sure you have the following packages installed:
+The host CLI uses Rust 1.91.1 for the standard build. Install that toolchain and
+the pinned nightly toolchain used to compile guest programs. Set up the system
+dependencies for your platform:
 
 :::code-group
 
@@ -19,7 +21,10 @@ Prior to installing `cargo-openvm`, make sure you have the following packages in
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 . "$HOME/.cargo/env"
 
-# install nightly Rust toolchain for binary builds
+# install the host CLI toolchain
+rustup toolchain install 1.91.1 --profile minimal
+
+# install the nightly toolchain for compiling guest programs
 rustup install nightly-2026-02-28
 rustup component add rust-src --toolchain nightly-2026-02-28
 
@@ -41,7 +46,10 @@ svm install 0.8.19
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 . "$HOME/.cargo/env"
 
-# install nightly Rust toolchain for binary builds
+# install the host CLI toolchain
+rustup toolchain install 1.91.1 --profile minimal
+
+# install the nightly toolchain for compiling guest programs
 rustup install nightly-2026-02-28
 rustup component add rust-src --toolchain nightly-2026-02-28
 
@@ -66,7 +74,7 @@ svm use 0.8.19
 Begin the installation:
 
 ```bash
-cargo +1.91 install --locked --git https://github.com/openvm-org/openvm.git --tag v2.1.0 cargo-openvm
+cargo +1.91.1 install --locked --git https://github.com/openvm-org/openvm.git --tag v2.1.0 cargo-openvm
 ```
 
 This will globally install `cargo-openvm`. You can validate a successful installation with:
@@ -157,7 +165,7 @@ export LD_LIBRARY_PATH=/usr/local/cuda-12.9/lib64${LD_LIBRARY_PATH:+:${LD_LIBRAR
 Begin the installation:
 
 ```bash
-cargo +1.91 install --locked --git https://github.com/openvm-org/openvm.git --tag v2.1.0 --features cuda cargo-openvm
+cargo +1.91.1 install --locked --git https://github.com/openvm-org/openvm.git --tag v2.1.0 --features cuda cargo-openvm
 ```
 
 This will globally install `cargo-openvm`. You can validate a successful installation with:
@@ -249,10 +257,10 @@ Begin the installation:
 
 :::code-group
 ```bash [Without GPU]
-cargo +1.91 install --locked --git https://github.com/openvm-org/openvm.git --tag v2.1.0 --features aot cargo-openvm
+cargo +1.91.1 install --locked --git https://github.com/openvm-org/openvm.git --tag v2.1.0 --features aot cargo-openvm
 ```
 ```bash [Nvidia GPU]
-cargo +1.91 install --locked --git https://github.com/openvm-org/openvm.git --tag v2.1.0 --features aot,cuda cargo-openvm
+cargo +1.91.1 install --locked --git https://github.com/openvm-org/openvm.git --tag v2.1.0 --features aot,cuda cargo-openvm
 ```
 :::
 
@@ -275,10 +283,10 @@ Then begin the installation:
 
 :::code-group
 ```bash [Without GPU]
-cargo +1.91 install --locked --force --path crates/cli --features aot
+cargo +1.91.1 install --locked --force --path crates/cli --features aot
 ```
 ```bash [Nvidia GPU]
-cargo +1.91 install --locked --force --path crates/cli --features aot,cuda
+cargo +1.91.1 install --locked --force --path crates/cli --features aot,cuda
 ```
 :::
 
