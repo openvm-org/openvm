@@ -164,6 +164,67 @@ fn test_recursion_circuit_many_fib_airs_some_missing() {
     debug(&parent_engine, &circuit.airs(), ctxs);
 }
 
+/// Regression test for optional AIRs with preprocessed or cached traces that are absent from a
+/// valid child proof: the recursion circuit must accept every proof that native verification
+/// accepts.
+#[test_case(true, true ; "absent preprocessed and cached airs")]
+#[test_case(true, false ; "absent preprocessed air")]
+#[test_case(false, true ; "absent cached air")]
+fn test_recursion_circuit_absent_optional_preprocessed_and_cached(
+    omit_preprocessed: bool,
+    omit_cached: bool,
+) {
+    use openvm_stark_backend::prover::{DeviceDataTransporter, Prover};
+
+    let params = test_system_params_small(2, 8, 3);
+    let child_engine = BabyBearPoseidon2CpuEngine::<DuplexSponge>::new(params.clone());
+    let parent_engine = test_engine_small();
+    let sels = (0..(1 << 4)).map(|i| i % 2 == 0).collect_vec();
+    let fx = MixtureFixture::new(vec![
+        MixtureFixtureEnum::FibFixture(FibFixture::new(0, 1, 1 << 4)),
+        MixtureFixtureEnum::PreprocessedFibFixture(PreprocessedFibFixture::new(0, 1, sels)),
+        MixtureFixtureEnum::CachedFixture11(CachedFixture11::new(
+            BabyBearPoseidon2Config::default_from_params(params),
+        )),
+    ]);
+    let (pk, vk) = fx.keygen(&child_engine);
+
+    let mut omit = BTreeSet::new();
+    for (air_idx, avk) in vk.inner.per_air.iter().enumerate() {
+        let is_preprocessed = avk.preprocessed_data.is_some();
+        let is_cached = !avk.params.width.cached_mains.is_empty();
+        if (omit_preprocessed && is_preprocessed) || (omit_cached && is_cached) {
+            assert!(
+                !avk.is_required,
+                "air {air_idx} unexpectedly marked required"
+            );
+            omit.insert(air_idx);
+        }
+    }
+    assert!(!omit.is_empty());
+
+    let mut ctx = fx.generate_proving_ctx();
+    ctx.per_trace.retain(|(air_idx, _)| !omit.contains(air_idx));
+    let d_pk = child_engine.device().transport_pk_to_device(&pk);
+    let d_ctx = child_engine.device().transport_proving_ctx_to_device(&ctx);
+    let proof = child_engine.prover().prove(&d_pk, d_ctx).unwrap();
+    child_engine.verify(&vk, &proof).unwrap();
+    for &air_idx in &omit {
+        assert!(proof.trace_vdata[air_idx].is_none());
+    }
+
+    let (circuit, _pk) = verifier_circuit_keygen::<2>(&parent_engine, &vk);
+    let vk_commit_data = circuit.commit_child_vk(&parent_engine, &vk);
+    let ctxs = circuit.generate_proving_ctxs_base(
+        &vk,
+        CachedTraceCtx::PcsData(vk_commit_data),
+        &[proof],
+        &(),
+        default_duplex_sponge_recorder(),
+    );
+    debug(&parent_engine, &circuit.airs(), ctxs);
+}
+
 #[test_case(2, 8, 3)]
 #[test_case(5, 5, 4)]
 #[test_case(5, 6, 4)]
