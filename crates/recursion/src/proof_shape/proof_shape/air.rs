@@ -337,11 +337,15 @@ where
             }
 
             if let Some(preprocessed) = &air_data.preprocessed_data {
+                // The preprocessed trace fixes the height of a present AIR. An absent optional
+                // AIR has `log_height = 0` (constrained below), so the height is only enforced
+                // when `is_present`.
                 when_current.assert_eq(
                     local.log_height,
-                    AB::Expr::from_usize(
-                        self.l_skip.wrapping_add_signed(preprocessed.hypercube_dim),
-                    ),
+                    local.is_present
+                        * AB::Expr::from_usize(
+                            self.l_skip.wrapping_add_signed(preprocessed.hypercube_dim),
+                        ),
                 );
                 has_preprocessed += is_current_air.clone();
 
@@ -740,9 +744,15 @@ where
             );
         });
 
+        // Only present AIRs have preprocessed or cached commitments, so `starting_cidx` advances
+        // by `cidx_offset` after a present AIR and stays the same after an absent one. Since
+        // `is_present` implies `is_valid`, these two constraints cover every valid transition.
         builder
-            .when(is_valid_transition)
+            .when(and(local.is_present, not(next.is_last)))
             .assert_eq(local.starting_cidx + cidx_offset, next.starting_cidx);
+        builder
+            .when(and::<AB::Expr>(is_valid_transition, not(local.is_present)))
+            .assert_eq(local.starting_cidx, next.starting_cidx);
 
         self.commitments_bus.add_key_with_lookups(
             builder,
