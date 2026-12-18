@@ -204,9 +204,15 @@ impl Elf {
                 if base_address > vaddr {
                     base_address = vaddr;
                 }
+                // Only the words read from the file are pushed to `instructions` below, so the
+                // next executable segment must start right after the last of them. Using
+                // `mem_size` here would let a zero-filled tail shift every later instruction.
+                let loaded_bytes = min(file_size, mem_size)
+                    .div_ceil(WORD_SIZE as u32)
+                    .checked_mul(WORD_SIZE as u32);
                 last_exec_end = Some(
-                    vaddr
-                        .checked_add(mem_size)
+                    loaded_bytes
+                        .and_then(|len| vaddr.checked_add(len))
                         .ok_or_else(|| eyre::eyre!("executable segment end address overflow"))?,
                 );
             }
@@ -255,5 +261,86 @@ impl Elf {
             image,
             fn_bounds,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use elf::abi::{PF_R, PF_X};
+
+    use super::*;
+
+    /// Builds a minimal 32-bit RISC-V executable whose `PT_LOAD` segments are given as
+    /// `(vaddr, file words, mem_size, flags)`.
+    fn build_elf(entry: u32, segments: &[(u32, &[u32], u32, u32)]) -> Vec<u8> {
+        const EHDR_SIZE: u32 = 52;
+        const PHDR_SIZE: u32 = 32;
+        let mut out = Vec::new();
+        out.extend_from_slice(&[0x7f, b'E', b'L', b'F', 1, 1, 1]);
+        out.resize(16, 0);
+        out.extend_from_slice(&ET_EXEC.to_le_bytes());
+        out.extend_from_slice(&EM_RISCV.to_le_bytes());
+        out.extend_from_slice(&1u32.to_le_bytes()); // e_version
+        out.extend_from_slice(&entry.to_le_bytes());
+        out.extend_from_slice(&EHDR_SIZE.to_le_bytes()); // e_phoff
+        out.extend_from_slice(&0u32.to_le_bytes()); // e_shoff
+        out.extend_from_slice(&0u32.to_le_bytes()); // e_flags
+        out.extend_from_slice(&(EHDR_SIZE as u16).to_le_bytes());
+        out.extend_from_slice(&(PHDR_SIZE as u16).to_le_bytes());
+        out.extend_from_slice(&(segments.len() as u16).to_le_bytes());
+        out.extend_from_slice(&[0; 6]); // e_shentsize, e_shnum, e_shstrndx
+
+        let mut offset = EHDR_SIZE + PHDR_SIZE * segments.len() as u32;
+        for (vaddr, words, mem_size, flags) in segments {
+            let file_size = (words.len() * WORD_SIZE) as u32;
+            for field in [
+                PT_LOAD, offset, *vaddr, *vaddr, file_size, *mem_size, *flags, 4,
+            ] {
+                out.extend_from_slice(&field.to_le_bytes());
+            }
+            offset += file_size;
+        }
+        for (_, words, _, _) in segments {
+            for word in *words {
+                out.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn executable_segment_after_zero_filled_tail_is_rejected() {
+        // The first executable segment has 8 bytes in the file but 16 bytes in memory, so the
+        // second one starts at 0x1010. Only the 2 file words of the first segment become
+        // instructions, so accepting this layout would place the instruction at 0x1010 at
+        // index 2, which `Program` maps to pc 0x1008.
+        let input = build_elf(
+            0x1000,
+            &[
+                (0x1000, &[0x11, 0x22], 16, PF_R | PF_X),
+                (0x1010, &[0x33, 0x44], 8, PF_R | PF_X),
+            ],
+        );
+        let result = Elf::decode(&input, MAX_ALLOWED_PC + 1);
+        assert!(
+            result.is_err(),
+            "decoded instructions {:x?} with pc_base 0x{:x}",
+            result.as_ref().map(|elf| &elf.instructions).unwrap(),
+            result.as_ref().map(|elf| elf.pc_base).unwrap()
+        );
+    }
+
+    #[test]
+    fn contiguous_executable_segments_are_accepted() {
+        let input = build_elf(
+            0x1000,
+            &[
+                (0x1000, &[0x11, 0x22], 8, PF_R | PF_X),
+                (0x1008, &[0x33, 0x44], 8, PF_R | PF_X),
+            ],
+        );
+        let elf = Elf::decode(&input, MAX_ALLOWED_PC + 1).unwrap();
+        assert_eq!(elf.pc_base, 0x1000);
+        assert_eq!(elf.instructions, vec![0x11, 0x22, 0x33, 0x44]);
     }
 }

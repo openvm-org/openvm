@@ -7,6 +7,9 @@ and this project follows a versioning principles documented in [VERSIONING.md](.
 
 ## Unreleased
 
+### Changed
+- (Transpiler) End an executable segment at its last instruction word read from the file, so a zero-filled tail can no longer shift the instructions of the next executable segment.
+
 ## v2.1.0 (2026-11-04)
 
 ### Added
