@@ -139,7 +139,7 @@ The benchmark must be run with special configuration so that additional metrics 
 OUTPUT_PATH="metrics.json" GUEST_SYMBOLS_PATH="guest.syms" cargo run --release --bin <benchmark_name> --features perf-metrics
 ```
 
-The `perf-metrics` feature tells the VM to run with additional metric collection. When the `perf-metrics` feature is enabled, the `GUEST_SYMBOLS_PATH` environment variable must be set to the file path where function symbols of the guest program will be exported. Those symbols are then used to annotate the flamegraph with function names.
+The `perf-metrics` feature tells the VM to run with additional metric collection. When the `perf-metrics` feature is enabled, the `GUEST_SYMBOLS_PATH` environment variable must be set to the file path where function symbols of the guest program will be exported. Those symbols are then used to annotate the flamegraph with function names. If several ELFs are decoded in one process (for example an aggregation guest and the app guest), each ELF's symbols are appended to the same file, so every decoded program's names are retained and the flamegraph can resolve all of them.
 
 After the collected metrics are written to `$OUTPUT_PATH`, these flamegraphs can be generated if you have [inferno-flamegraph](https://crates.io/crates/inferno) installed. Install via
 

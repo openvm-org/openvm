@@ -34,7 +34,12 @@ pub enum ExecutableFormat {
 
 impl<'a> From<&'a [u8]> for ExecutableFormat {
     fn from(bytes: &'a [u8]) -> Self {
-        let elf = Elf::decode(bytes, MEM_SIZE.try_into().unwrap()).expect("Invalid ELF bytes");
+        // `From` is infallible, so a decode failure has to panic. Surface the
+        // underlying error directly instead of prefixing it with "Invalid ELF
+        // bytes", which misattributes errors such as a missing
+        // `GUEST_SYMBOLS_PATH` to the ELF itself (see #3200).
+        let elf =
+            Elf::decode(bytes, MEM_SIZE.try_into().unwrap()).unwrap_or_else(|err| panic!("{err}"));
         ExecutableFormat::Elf(elf)
     }
 }
@@ -494,5 +499,60 @@ impl From<VerificationBaselineJson> for VerificationBaseline {
             internal_recursive_vk_commit: vk(b.internal_recursive_vk_commit),
             expected_def_hook_commit: b.expected_def_hook_commit.map(|c| c.into()),
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "perf-metrics")]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// This test mutates the process-wide `GUEST_SYMBOLS_PATH` variable.
+    static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+    fn fib_elf_bytes() -> Vec<u8> {
+        let path = format!(
+            "{}/../../benchmarks/guest/fibonacci/elf/openvm-fibonacci-program.elf",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::read(&path).unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"))
+    }
+
+    fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+        if let Some(s) = payload.downcast_ref::<&str>() {
+            s.to_string()
+        } else if let Some(s) = payload.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            panic!("panic payload is not a string");
+        }
+    }
+
+    #[test]
+    fn executable_format_from_elf_bytes_without_guest_symbols_path() {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = std::env::var("GUEST_SYMBOLS_PATH").ok();
+        std::env::remove_var("GUEST_SYMBOLS_PATH");
+        let result = std::panic::catch_unwind(|| ExecutableFormat::from(&fib_elf_bytes()[..]));
+        match prev {
+            Some(value) => std::env::set_var("GUEST_SYMBOLS_PATH", value),
+            None => std::env::remove_var("GUEST_SYMBOLS_PATH"),
+        }
+        let err = result
+            .err()
+            .expect("conversion should panic without GUEST_SYMBOLS_PATH");
+        let msg = panic_message(err);
+        assert!(
+            msg.contains("GUEST_SYMBOLS_PATH"),
+            "panic should name GUEST_SYMBOLS_PATH, got: {msg}"
+        );
+        assert!(
+            !msg.contains("Invalid ELF"),
+            "panic must not blame the ELF bytes, got: {msg}"
+        );
     }
 }
