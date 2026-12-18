@@ -193,7 +193,8 @@ pub fn moduli_declare(input: TokenStream) -> TokenStream {
                     {
                         let modulus = Self::modulus_biguint();
                         *self = Self::from_biguint(
-                            (self.as_biguint() + modulus.clone() - other.as_biguint()) % modulus,
+                            (self.as_biguint() + &modulus - (other.as_biguint() % &modulus))
+                                % &modulus,
                         );
                     }
                     #[cfg(target_os = "zkvm")]
