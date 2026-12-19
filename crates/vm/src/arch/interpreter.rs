@@ -771,7 +771,7 @@ where
             let buf: &mut [u8] = unsafe { &mut *(*buf as *mut [u8]) };
             let pre_inst = if let Some((inst, _)) = inst_opt {
                 tracing::trace!("get_metered_pre_compute_instruction {inst:?}");
-                let pc = program.pc_base + i as u32 * DEFAULT_PC_STEP;
+                let pc = i as u32 * DEFAULT_PC_STEP;
                 if let Some(handler) = get_system_opcode_handler(inst, buf) {
                     PreComputeInstruction {
                         handler,
@@ -838,5 +838,44 @@ pub(super) fn check_termination(
     match did_terminate {
         true => Ok(()),
         false => Err(ExecutionError::DidNotTerminate),
+    }
+}
+
+#[cfg(all(test, not(feature = "tco")))]
+mod tests {
+    use openvm_instructions::{instruction::Instruction, program::Program, VmOpcode};
+    use openvm_stark_sdk::p3_baby_bear::BabyBear;
+
+    use super::*;
+    use crate::{arch::execution_mode::MeteredCtx, system::SystemExecutor};
+
+    #[test]
+    fn test_get_metered_pre_compute_instructions_pc_not_double_offset() {
+        let pc_base = 0x2000u32;
+        let unknown_opcode = VmOpcode::from_usize(9999);
+        let program = Program::<BabyBear> {
+            instructions_and_debug_infos: vec![Some((
+                Instruction::from_usize(unknown_opcode, [0; 7]),
+                None,
+            ))],
+            pc_base,
+        };
+        let inventory = ExecutorInventory::<SystemExecutor<BabyBear>>::new(SystemConfig::default());
+        let num_slots = get_pc_index(pc_base) + program.instructions_and_debug_infos.len();
+        let mut backing = vec![0u8; num_slots * 8];
+        let mut slices: Vec<&mut [u8]> = backing.chunks_mut(8).collect();
+        let err = get_metered_pre_compute_instructions::<BabyBear, MeteredCtx, _>(
+            &program,
+            &inventory,
+            &[],
+            &mut slices,
+        )
+        .err()
+        .expect("unknown opcode must return DisabledOperation");
+        assert!(matches!(
+            err,
+            StaticProgramError::DisabledOperation { pc, opcode }
+                if pc == pc_base && opcode == unknown_opcode
+        ));
     }
 }

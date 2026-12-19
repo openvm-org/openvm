@@ -314,8 +314,11 @@ impl LoadStoreOp<U8> for LoadWOp {
     fn compute_write_data(
         write_data: &mut [U8; RV32_REGISTER_NUM_LIMBS],
         read_data: [u8; RV32_REGISTER_NUM_LIMBS],
-        _shift_amount: usize,
+        shift_amount: usize,
     ) -> bool {
+        if shift_amount != 0 {
+            return false;
+        }
         *write_data = read_data.map(U8);
         true
     }
@@ -359,8 +362,11 @@ impl LoadStoreOp<U8> for StoreWOp {
     fn compute_write_data(
         write_data: &mut [U8; RV32_REGISTER_NUM_LIMBS],
         read_data: [u8; RV32_REGISTER_NUM_LIMBS],
-        _shift_amount: usize,
+        shift_amount: usize,
     ) -> bool {
+        if shift_amount != 0 {
+            return false;
+        }
         *write_data = read_data.map(U8);
         true
     }
@@ -404,8 +410,11 @@ impl<F: PrimeField32> LoadStoreOp<F> for StoreWOp {
     fn compute_write_data(
         write_data: &mut [F; RV32_REGISTER_NUM_LIMBS],
         read_data: [u8; RV32_REGISTER_NUM_LIMBS],
-        _shift_amount: usize,
+        shift_amount: usize,
     ) -> bool {
+        if shift_amount != 0 {
+            return false;
+        }
         *write_data = read_data.map(F::from_u8);
         true
     }
@@ -439,5 +448,42 @@ impl<F: PrimeField32> LoadStoreOp<F> for StoreBOp {
     ) -> bool {
         write_data[shift_amount] = F::from_u8(read_data[0]);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use openvm_stark_backend::p3_field::PrimeCharacteristicRing;
+    use openvm_stark_sdk::p3_baby_bear::BabyBear;
+
+    use super::*;
+
+    #[test]
+    fn test_word_load_store_rejects_unaligned_shift_amount() {
+        let data = [0x11, 0x22, 0x33, 0x44];
+        let mut out_u8 = [U8(0); RV32_REGISTER_NUM_LIMBS];
+        let mut out_f = [BabyBear::ZERO; RV32_REGISTER_NUM_LIMBS];
+
+        assert!(LoadWOp::compute_write_data(&mut out_u8, data, 0));
+        assert!(<StoreWOp as LoadStoreOp<U8>>::compute_write_data(
+            &mut out_u8,
+            data,
+            0
+        ));
+        assert!(<StoreWOp as LoadStoreOp<BabyBear>>::compute_write_data(
+            &mut out_f, data, 0
+        ));
+
+        for shift in 1..4 {
+            assert!(!LoadWOp::compute_write_data(&mut out_u8, data, shift));
+            assert!(!<StoreWOp as LoadStoreOp<U8>>::compute_write_data(
+                &mut out_u8,
+                data,
+                shift
+            ));
+            assert!(!<StoreWOp as LoadStoreOp<BabyBear>>::compute_write_data(
+                &mut out_f, data, shift
+            ));
+        }
     }
 }
