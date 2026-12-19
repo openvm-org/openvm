@@ -210,6 +210,9 @@ impl FromEncodedPoint<Secp256k1> for Secp256k1Point {
     ///
     /// `None` value if `encoded_point` is not on the secp256k1 curve.
     fn from_encoded_point(encoded_point: &EncodedPoint) -> CtOption<Self> {
+        if encoded_point.is_identity() {
+            return CtOption::new(Self::IDENTITY, 1.into());
+        }
         match openvm_ecc_guest::ecdsa::VerifyingKey::<Secp256k1>::from_sec1_bytes(
             encoded_point.as_bytes(),
         ) {
@@ -258,5 +261,45 @@ impl From<Secp256k1Point> for EncodedPoint {
 impl From<&Secp256k1Point> for EncodedPoint {
     fn from(affine_point: &Secp256k1Point) -> EncodedPoint {
         affine_point.to_encoded_point(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use openvm_algebra_guest::IntMod;
+
+    use super::*;
+    use crate::Scalar;
+
+    #[test]
+    fn test_from_encoded_point_identity_roundtrip() {
+        let enc = Secp256k1Point::IDENTITY.to_encoded_point(true);
+        assert!(enc.is_identity());
+        let decoded = Option::<Secp256k1Point>::from(Secp256k1Point::from_encoded_point(&enc))
+            .expect("EncodedPoint::identity() should decode to IDENTITY");
+        assert_eq!(decoded, Secp256k1Point::IDENTITY);
+        assert_eq!(
+            Secp256k1Point::try_from(&enc).unwrap(),
+            Secp256k1Point::IDENTITY
+        );
+    }
+
+    #[test]
+    fn test_scalar_sub_unreduced_rhs_does_not_underflow() {
+        let unreduced = Scalar::from_be_bytes_unchecked(&[0xff; 32]);
+        let neg = -unreduced.clone();
+        assert_eq!(neg + unreduced, Scalar::ZERO);
+    }
+
+    #[test]
+    fn test_double_y_zero_returns_identity() {
+        let mut p =
+            unsafe { Secp256k1Point::from_xy_unchecked(Secp256k1Coord::ONE, Secp256k1Coord::ZERO) };
+        assert_eq!(
+            openvm_ecc_guest::Group::double(&p),
+            Secp256k1Point::IDENTITY
+        );
+        openvm_ecc_guest::Group::double_assign(&mut p);
+        assert_eq!(p, Secp256k1Point::IDENTITY);
     }
 }

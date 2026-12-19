@@ -310,9 +310,15 @@ pub fn sw_declare(input: TokenStream) -> TokenStream {
 
                 #[inline(always)]
                 fn double_assign_impl<const CHECK_SETUP: bool>(&mut self) {
+                    use ::openvm_ecc_guest::algebra::IntMod;
+
                     if !self.is_identity_impl::<CHECK_SETUP>() {
-                        unsafe {
-                            self.double_assign_nonidentity::<CHECK_SETUP>();
+                        if unsafe { IntMod::eq_impl::<false>(&self.y, &<#intmod_type as IntMod>::ZERO) } {
+                            *self = Self::identity();
+                        } else {
+                            unsafe {
+                                self.double_assign_nonidentity::<CHECK_SETUP>();
+                            }
                         }
                     }
                 }

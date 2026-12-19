@@ -521,7 +521,7 @@ pub(crate) mod phantom {
     use openvm_stark_backend::p3_field::PrimeField32;
     use rand::{rngs::StdRng, SeedableRng};
 
-    use super::{find_non_qr, mod_sqrt};
+    use super::{mod_sqrt, try_find_non_qr};
     use crate::{NUM_LIMBS_32, NUM_LIMBS_48};
 
     #[derive(derive_new::new)]
@@ -573,15 +573,17 @@ pub(crate) mod phantom {
                 unsafe { memory.memory.get_slice((RV32_MEMORY_AS, rs1), num_limbs) }.to_vec();
             let x = BigUint::from_bytes_le(&x_limbs);
 
-            let (success, sqrt) = match mod_sqrt(&x, modulus, &self.non_qrs[mod_idx]) {
+            let non_qr = self.non_qrs[mod_idx].as_ref().ok_or_else(|| {
+                eyre::eyre!(
+                    "Modulus at index {mod_idx} does not support quadratic non-residue hints"
+                )
+            })?;
+
+            let (success, sqrt) = match mod_sqrt(&x, modulus, non_qr) {
                 Some(sqrt) => (true, sqrt),
                 None => {
-                    let sqrt = mod_sqrt(
-                        &(&x * &self.non_qrs[mod_idx]),
-                        modulus,
-                        &self.non_qrs[mod_idx],
-                    )
-                    .expect("Either x or x * non_qr should be a square");
+                    let sqrt = mod_sqrt(&(&x * non_qr), modulus, non_qr)
+                        .expect("Either x or x * non_qr should be a square");
                     (false, sqrt)
                 }
             };
@@ -605,7 +607,7 @@ pub(crate) mod phantom {
     #[derive(Clone)]
     pub struct NonQrHintSubEx {
         pub supported_moduli: Vec<BigUint>,
-        pub non_qrs: Vec<BigUint>,
+        pub non_qrs: Vec<Option<BigUint>>,
     }
 
     impl NonQrHintSubEx {
@@ -617,7 +619,7 @@ pub(crate) mod phantom {
             let mut rng = StdRng::from_seed([0u8; 32]);
             let non_qrs = supported_moduli
                 .iter()
-                .map(|modulus| find_non_qr(modulus, &mut rng))
+                .map(|modulus| try_find_non_qr(modulus, &mut rng))
                 .collect();
             Self {
                 supported_moduli,
@@ -655,7 +657,13 @@ pub(crate) mod phantom {
                 bail!("Modulus too large")
             };
 
-            let hint_bytes = self.non_qrs[mod_idx]
+            let non_qr = self.non_qrs[mod_idx].as_ref().ok_or_else(|| {
+                eyre::eyre!(
+                    "Modulus at index {mod_idx} does not support quadratic non-residue hints"
+                )
+            })?;
+
+            let hint_bytes = non_qr
                 .to_bytes_le()
                 .into_iter()
                 .map(F::from_u8)
@@ -723,33 +731,78 @@ pub fn mod_sqrt(x: &BigUint, modulus: &BigUint, non_qr: &BigUint) -> Option<BigU
     }
 }
 
-// Returns a non-quadratic residue in the field
-pub fn find_non_qr(modulus: &BigUint, rng: &mut impl RngCore) -> BigUint {
+// Returns a non-quadratic residue in the field, or `None` if none exists (e.g. even or
+// composite moduli where `a^((N-1)/2) == -1 (mod N)` has no solutions).
+pub fn try_find_non_qr(modulus: &BigUint, rng: &mut impl RngCore) -> Option<BigUint> {
+    if modulus <= &BigUint::from(2u8) || modulus % 2u32 == BigUint::ZERO {
+        return None;
+    }
     if modulus % 4u32 == BigUint::from(3u8) {
-        // p = 3 mod 4 then -1 is a quadratic residue
-        modulus - BigUint::one()
+        // p = 3 mod 4 then -1 is a quadratic non-residue
+        Some(modulus - BigUint::one())
     } else if modulus % 8u32 == BigUint::from(5u8) {
-        // p = 5 mod 8 then 2 is a non-quadratic residue
+        // p = 5 mod 8 then 2 is a quadratic non-residue
         // since 2^((p-1)/2) = (-1)^((p^2-1)/8)
-        BigUint::from_u8(2u8).unwrap()
+        Some(BigUint::from_u8(2u8).unwrap())
     } else {
-        // Sample uniformly from [2, modulus - 1) using rejection sampling
+        // Sample uniformly from [2, modulus - 1) using rejection sampling.
+        // Cap attempts so composite moduli with no Euler non-QR cannot loop forever.
+        const MAX_ATTEMPTS: usize = 256;
         let range = modulus - 3u32; // number of values in [2, modulus-1)
         let mut buf = vec![0u8; modulus.to_bytes_be().len()];
         let exponent = (modulus - BigUint::one()) >> 1;
-        loop {
+        let mut attempts = 0;
+        while attempts < MAX_ATTEMPTS {
             // Rejection sample for uniform distribution
             rng.fill_bytes(&mut buf);
             let val = BigUint::from_bytes_be(&buf);
             if val >= range {
                 continue;
             }
+            attempts += 1;
             let non_qr = val + 2u32;
             // To check if non_qr is a quadratic nonresidue, we compute non_qr^((p-1)/2)
             // If the result is p-1, then non_qr is a quadratic nonresidue
             if non_qr.modpow(&exponent, modulus) == modulus - BigUint::one() {
-                return non_qr;
+                return Some(non_qr);
             }
         }
+        None
+    }
+}
+
+// Returns a non-quadratic residue in the field
+pub fn find_non_qr(modulus: &BigUint, rng: &mut impl RngCore) -> BigUint {
+    try_find_non_qr(modulus, rng).expect("modulus does not have a quadratic non-residue")
+}
+
+#[cfg(test)]
+mod non_qr_tests {
+    use num_bigint::BigUint;
+    use rand::{rngs::StdRng, SeedableRng};
+
+    use super::{phantom::NonQrHintSubEx, try_find_non_qr};
+
+    #[test]
+    fn test_try_find_non_qr_handles_even_and_composite_moduli() {
+        let mut rng = StdRng::from_seed([0u8; 32]);
+        for bad in [1u64, 2, 4, 8, 9, 65, 145] {
+            assert_eq!(try_find_non_qr(&BigUint::from(bad), &mut rng), None);
+        }
+        // Valid primes (including 1 mod 8, 3 mod 4, 5 mod 8) still find a non-QR.
+        for prime in [3u64, 5, 17, 97, 257] {
+            let p = BigUint::from(prime);
+            let nqr = try_find_non_qr(&p, &mut rng).expect("prime should have non-QR");
+            assert_eq!(nqr.modpow(&((&p - 1u32) >> 1), &p), &p - 1u32);
+        }
+        // Constructing NonQrHintSubEx with composite/even moduli must terminate cleanly.
+        let subex = NonQrHintSubEx::new(vec![
+            BigUint::from(2u32),
+            BigUint::from(65u32),
+            BigUint::from(17u32),
+        ]);
+        assert!(subex.non_qrs[0].is_none());
+        assert!(subex.non_qrs[1].is_none());
+        assert!(subex.non_qrs[2].is_some());
     }
 }

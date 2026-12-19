@@ -391,8 +391,12 @@ macro_rules! impl_sw_affine {
             #[inline(always)]
             fn double_assign_impl<const CHECK_SETUP: bool>(&mut self) {
                 if self != &<Self as WeierstrassPoint>::IDENTITY {
-                    unsafe {
-                        self.double_assign_nonidentity::<CHECK_SETUP>();
+                    if self.y() == &<Self::Coordinate as $crate::algebra::Field>::ZERO {
+                        *self = <Self as WeierstrassPoint>::IDENTITY;
+                    } else {
+                        unsafe {
+                            self.double_assign_nonidentity::<CHECK_SETUP>();
+                        }
                     }
                 }
             }
@@ -492,8 +496,8 @@ macro_rules! impl_sw_group_ops {
 
             #[inline(always)]
             fn double(&self) -> Self {
-                if self.is_identity() {
-                    self.clone()
+                if self.is_identity() || self.y() == &<$field as $crate::algebra::Field>::ZERO {
+                    <Self as Group>::IDENTITY
                 } else {
                     unsafe { self.double_nonidentity::<true>() }
                 }

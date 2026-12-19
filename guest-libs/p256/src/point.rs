@@ -203,8 +203,11 @@ impl FromEncodedPoint<NistP256> for P256Point {
     ///
     /// # Returns
     ///
-    /// `None` value if `encoded_point` is not on the secp256k1 curve.
+    /// `None` value if `encoded_point` is not on the P-256 curve.
     fn from_encoded_point(encoded_point: &EncodedPoint) -> CtOption<Self> {
+        if encoded_point.is_identity() {
+            return CtOption::new(Self::IDENTITY, 1.into());
+        }
         match openvm_ecc_guest::ecdsa::VerifyingKey::<NistP256>::from_sec1_bytes(
             encoded_point.as_bytes(),
         ) {
@@ -253,5 +256,20 @@ impl From<P256Point> for EncodedPoint {
 impl From<&P256Point> for EncodedPoint {
     fn from(affine_point: &P256Point) -> EncodedPoint {
         affine_point.to_encoded_point(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_from_encoded_point_identity_roundtrip() {
+        let enc = P256Point::IDENTITY.to_encoded_point(true);
+        assert!(enc.is_identity());
+        let decoded = Option::<P256Point>::from(P256Point::from_encoded_point(&enc))
+            .expect("EncodedPoint::identity() should decode to IDENTITY");
+        assert_eq!(decoded, P256Point::IDENTITY);
+        assert_eq!(P256Point::try_from(&enc).unwrap(), P256Point::IDENTITY);
     }
 }

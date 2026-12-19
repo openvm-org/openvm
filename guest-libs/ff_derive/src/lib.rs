@@ -1092,6 +1092,11 @@ fn prime_field_impl(
         #[cfg(not(target_os = "zkvm"))]
             const ONE: Self = R;
     };
+    let from_u64_zkvm = if let Some(modulus_u64) = modulus.to_u64() {
+        quote! { <#name as ::openvm_algebra_guest::IntMod>::from_u64(val % #modulus_u64) }
+    } else {
+        quote! { <#name as ::openvm_algebra_guest::IntMod>::from_u64(val) }
+    };
 
     quote! {
         impl ::core::marker::Copy for #name { }
@@ -1157,7 +1162,7 @@ fn prime_field_impl(
             fn from(val: u64) -> #name {
                 #[cfg(target_os = "zkvm")]
                 {
-                    <#name as ::openvm_algebra_guest::IntMod>::from_u64(val)
+                    #from_u64_zkvm
                 }
                 #[cfg(not(target_os = "zkvm"))]
                 {
