@@ -38,7 +38,7 @@ impl ExpBitsLenGpuTraceGenerator {
     #[tracing::instrument(name = "generate_trace", level = "trace", skip_all)]
     pub fn generate_trace_device(self, required_height: Option<usize>) -> Option<DeviceMatrix<F>> {
         let mem = MemTracker::start("tracegen.exp_bits_len");
-        let records = self.cpu.requests.into_inner().unwrap();
+        let records = self.cpu.into_sorted_records();
         let num_valid_rows = records.last().map(|record| record.end_row()).unwrap_or(0);
         let height = if let Some(height) = required_height {
             if height < num_valid_rows {

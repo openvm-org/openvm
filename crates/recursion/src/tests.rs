@@ -4,7 +4,7 @@ use itertools::Itertools;
 use openvm_cpu_backend::CpuBackend;
 use openvm_stark_backend::{
     keygen::types::{MultiStarkProvingKey, MultiStarkVerifyingKey},
-    prover::{AirProvingContext, ProvingContext},
+    prover::{AirProvingContext, DeviceDataTransporter, ProvingContext},
     test_utils::{
         default_test_params_small, test_system_params_small,
         test_system_params_small_with_poly_len, CachedFixture11, FibFixture, InteractionsFixture11,
@@ -675,6 +675,69 @@ fn test_recursion_circuit_w_stack_too_small() {
     debug(&parent_engine, &circuit_small.airs(), ctxs);
 }
 
+#[test]
+fn test_recursion_circuit_tracegen_and_proof_deterministic() {
+    let params = test_system_params_small(2, 8, 3);
+    let child_engine = BabyBearPoseidon2CpuEngine::<DuplexSponge>::new(params);
+    // Use zero PoW bits for the parent prover so parallel PoW grinding in stark-backend
+    // does not introduce witness nondeterminism.
+    let mut parent_params = test_system_params_zero_pow(2, 13, 3);
+    parent_params.logup.pow_bits = 0;
+    parent_params.max_constraint_degree = MAX_CONSTRAINT_DEGREE;
+    let parent_engine = BabyBearPoseidon2CpuEngine::<DuplexSponge>::new(parent_params);
+    let fx = FibFixture::new_with_num_airs(0, 1, 1 << 5, 4);
+
+    let (vk, proof) = fx.keygen_and_prove(&child_engine);
+    let (circuit, pk) = verifier_circuit_keygen::<2>(&parent_engine, &vk);
+    let vk_commit_data = circuit.commit_child_vk(&parent_engine, &vk);
+    let proofs = vec![proof.clone(), proof];
+    let airs = circuit.airs::<BabyBearPoseidon2Config>();
+
+    let generate = || {
+        circuit.generate_proving_ctxs_base(
+            &vk,
+            CachedTraceCtx::PcsData(vk_commit_data.clone()),
+            &proofs,
+            &(),
+            default_duplex_sponge_recorder(),
+        )
+    };
+
+    let ctxs_a = generate();
+    let ctxs_b = generate();
+    assert_eq!(ctxs_a.len(), ctxs_b.len());
+    for (i, (a, b)) in ctxs_a.iter().zip(ctxs_b.iter()).enumerate() {
+        assert_eq!(
+            a.common_main.values,
+            b.common_main.values,
+            "Trace mismatch for AIR {i} ({})",
+            airs[i].name()
+        );
+        assert_eq!(
+            a.public_values,
+            b.public_values,
+            "Public values mismatch for AIR {i} ({})",
+            airs[i].name()
+        );
+    }
+
+    let device = parent_engine.device();
+    let d_pk = device.transport_pk_to_device(&pk);
+    let proof_a = parent_engine
+        .prove(
+            &d_pk,
+            ProvingContext::new(ctxs_a.into_iter().enumerate().collect()),
+        )
+        .unwrap();
+    let proof_b = parent_engine
+        .prove(
+            &d_pk,
+            ProvingContext::new(ctxs_b.into_iter().enumerate().collect()),
+        )
+        .unwrap();
+    assert_eq!(proof_a, proof_b, "Recursion proofs should be identical across runs");
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // CUDA TRACEGEN TESTS
 ///////////////////////////////////////////////////////////////////////////////
@@ -759,16 +822,6 @@ mod cuda {
             }
         }
 
-        const POSEIDON2_AIR_ID: usize = 14;
-        assert!(circuit.airs::<SC>()[POSEIDON2_AIR_ID]
-            .name()
-            .starts_with("Poseidon2Air"));
-
-        let non_deterministic_air_idxs = [
-            POSEIDON2_AIR_ID,
-            cpu_ctx.len() - 1, // exp_bits is non-deterministic when multi-threaded
-        ];
-
         for (i, (cpu, gpu)) in zip_eq(cpu_ctx, gpu_proving_ctxs).enumerate() {
             let cpu = cpu.common_main;
             let gpu = gpu.common_main;
@@ -776,10 +829,6 @@ mod cuda {
             assert_eq!(gpu.height(), cpu.height(), "Height mismatch at AIR {i}");
 
             let name = circuit.airs::<SC>()[i].name();
-
-            if non_deterministic_air_idxs.contains(&i) {
-                continue;
-            }
             let gpu = gpu.to_host_on(&gpu_device_ctx).unwrap();
             let cpu_height = cpu.height();
             let cpu_width = cpu.width();

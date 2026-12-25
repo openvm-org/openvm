@@ -52,6 +52,16 @@ impl ExpBitsLenRecord {
     pub(crate) fn end_row(&self) -> usize {
         self.row_offset as usize + self.num_rows()
     }
+
+    pub(crate) fn canonical_key(&self) -> (u32, u32, u8, u8, u32) {
+        (
+            self.base.as_canonical_u32(),
+            self.bit_src.as_canonical_u32(),
+            self.num_bits,
+            self.shift_bits,
+            self.shift_mult,
+        )
+    }
 }
 
 #[derive(Debug, Default)]
@@ -86,12 +96,27 @@ impl ExpBitsLenCpuTraceGenerator {
         }
     }
 
+    /// Consumes the collected requests, sorts them into canonical order so trace
+    /// generation is independent of parallel arrival order, and reassigns contiguous
+    /// `row_offset` values for both CPU and GPU trace generators.
+    pub(crate) fn into_sorted_records(self) -> Vec<ExpBitsLenRecord> {
+        let mut records = self.requests.into_inner().unwrap();
+        records.sort_unstable_by_key(ExpBitsLenRecord::canonical_key);
+        let mut next_row_offset = 0usize;
+        for record in &mut records {
+            record.row_offset =
+                u32::try_from(next_row_offset).expect("row offset should fit in u32");
+            next_row_offset += record.num_rows();
+        }
+        records
+    }
+
     #[tracing::instrument(name = "generate_trace", level = "trace", skip_all)]
     pub fn generate_trace_row_major(
         self,
         required_height: Option<usize>,
     ) -> Option<RowMajorMatrix<F>> {
-        let records = self.requests.into_inner().unwrap();
+        let records = self.into_sorted_records();
         let num_valid_rows = records.last().map(|record| record.end_row()).unwrap_or(0);
         let width = ExpBitsLenCols::<F>::width();
 
