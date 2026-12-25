@@ -194,7 +194,7 @@ fn prove_and_verify_exp_bits(
 fn test_exp_bits_len_cpu_trace_generation(num_requests: usize) {
     setup_tracing_with_log_level(Level::DEBUG);
 
-    let requests = sample_exp_bits_len_requests(num_requests);
+    let mut requests = sample_exp_bits_len_requests(num_requests);
     let generator = ExpBitsLenCpuTraceGenerator::default();
     generator.add_requests(requests.iter().map(|req| {
         (
@@ -212,6 +212,8 @@ fn test_exp_bits_len_cpu_trace_generation(num_requests: usize) {
 
     let total_valid_rows = requests.len() * NUM_BITS_MAX_PLUS_ONE;
     assert_eq!(trace.height(), total_valid_rows.next_power_of_two());
+
+    requests.sort_unstable_by_key(|req| (req.base, req.bit_src, req.num_bits));
 
     let mut cursor = 0;
     for req in &requests {
@@ -313,6 +315,45 @@ fn test_exp_bits_len_rejects_nonzero_terminal_tail_on_last_row() {
     let lookup_trace = build_lookup_trace(base, forged_bit_src, num_bits, honest_result);
     let result = prove_and_verify_exp_bits(lookup_trace, exp_bits_trace);
     assert!(result.is_err());
+}
+
+#[test]
+fn test_exp_bits_len_trace_order_independent() {
+    let requests = sample_exp_bits_len_requests(64);
+    let to_tuple = |req: &ExpBitsLenTestRequest| {
+        (
+            F::from_u32(req.base),
+            F::from_u32(req.bit_src),
+            req.num_bits as usize,
+        )
+    };
+
+    let gen_fwd = ExpBitsLenCpuTraceGenerator::default();
+    gen_fwd.add_requests(requests.iter().map(to_tuple));
+    let trace_fwd = gen_fwd.generate_trace_row_major(None).unwrap();
+
+    let gen_rev = ExpBitsLenCpuTraceGenerator::default();
+    gen_rev.add_requests(requests.iter().rev().map(to_tuple));
+    let trace_rev = gen_rev.generate_trace_row_major(None).unwrap();
+    assert_eq!(trace_fwd.values, trace_rev.values);
+
+    let gen_parallel = ExpBitsLenCpuTraceGenerator::default();
+    std::thread::scope(|s| {
+        for chunk in requests.chunks(8) {
+            let gen_ref = &gen_parallel;
+            s.spawn(move || {
+                for req in chunk {
+                    gen_ref.add_request(
+                        F::from_u32(req.base),
+                        F::from_u32(req.bit_src),
+                        req.num_bits as usize,
+                    );
+                }
+            });
+        }
+    });
+    let trace_parallel = gen_parallel.generate_trace_row_major(None).unwrap();
+    assert_eq!(trace_fwd.values, trace_parallel.values);
 }
 
 #[cfg(feature = "cuda")]

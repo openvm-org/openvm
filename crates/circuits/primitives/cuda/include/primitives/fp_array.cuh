@@ -43,10 +43,24 @@ template <size_t N> struct FpArray {
     }
 };
 
+__host__ __device__ inline uint32_t fp_raw_to_canonical_u32(uint32_t raw) {
+#ifdef __CUDA_ARCH__
+    return Fp::fromRaw(raw).asUInt32();
+#else
+    uint64_t x = static_cast<uint64_t>(raw);
+    uint64_t t = (x * static_cast<uint64_t>(Fp::M)) & static_cast<uint64_t>(Fp::MONTY_MASK);
+    uint64_t u = t * static_cast<uint64_t>(Fp::P);
+    uint64_t x_sub_u = x - u;
+    bool underflow = x < u;
+    uint32_t x_sub_u_hi = static_cast<uint32_t>(x_sub_u >> Fp::MONTY_BITS);
+    return x_sub_u_hi + (underflow ? Fp::P : 0u);
+#endif
+}
+
 template <size_t N> __host__ __device__ bool operator<(const FpArray<N> &a, const FpArray<N> &b) {
     for (size_t i = 0; i < N; i++) {
         if (a.v[i] != b.v[i]) {
-            return a.v[i] < b.v[i];
+            return fp_raw_to_canonical_u32(a.v[i]) < fp_raw_to_canonical_u32(b.v[i]);
         }
     }
     return false;

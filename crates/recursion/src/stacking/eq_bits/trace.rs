@@ -1,7 +1,5 @@
-use std::{borrow::BorrowMut, collections::HashMap};
+use std::{borrow::BorrowMut, collections::BTreeMap};
 
-#[cfg(all(test, feature = "cuda"))]
-use itertools::Itertools;
 use openvm_stark_sdk::config::baby_bear_poseidon2::{EF, F};
 use p3_field::{BasedVectorSpace, PrimeCharacteristicRing};
 use p3_matrix::dense::RowMajorMatrix;
@@ -38,7 +36,7 @@ impl RowMajorChip<F> for EqBitsTraceGenerator {
                     get_stacked_slice_data(vk, &preflight.proof_shape.sorted_trace_vdata);
 
                 // (b_value, num_bits) -> (sub_eval, eval, internal_mult, external_mult)
-                let mut b_value_map = HashMap::<(usize, usize), (EF, EF, usize, usize)>::new();
+                let mut b_value_map = BTreeMap::<(usize, usize), (EF, EF, usize, usize)>::new();
                 let mut base_internal_mult = 0usize;
                 let mut base_external_mult = 0usize;
                 let u = &preflight.stacking.sumcheck_rnd[1..];
@@ -118,13 +116,10 @@ impl RowMajorChip<F> for EqBitsTraceGenerator {
                     first_cols.external_mult = F::from_usize(base_external_mult);
                 }
 
-                #[cfg(all(test, feature = "cuda"))]
-                let b_value_iter = b_value_map.iter().sorted();
-                #[cfg(any(not(test), not(feature = "cuda")))]
-                let b_value_iter = b_value_map.iter();
-
                 for ((&(b_value, num_bits), &(sub_eval, _, internal_mult, external_mult)), chunk) in
-                    b_value_iter.zip(trace.chunks_mut(width).skip(1).take(b_value_map.len()))
+                    b_value_map
+                        .iter()
+                        .zip(trace.chunks_mut(width).skip(1).take(b_value_map.len()))
                 {
                     let cols: &mut EqBitsCols<F> = chunk.borrow_mut();
                     cols.proof_idx = proof_idx_value;
